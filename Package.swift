@@ -15,18 +15,18 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "Trulioo",
-            url: "https://github.com/Trulioo/trulioo-ios/releases/download/4.1.0/Trulioo.xcframework.zip",
-            checksum: "93e3b0502a46093c2ae66dd60642ff7ad14b04cce3e8d4ccef6572d9eb60af83"
+            url: "https://github.com/Trulioo/trulioo-ios/releases/download/4.2.0-beta.0/Trulioo.xcframework.zip",
+            checksum: "c5b5aabff9f6d7f95c57bac66a54febf4df6621589013d24aa588dcf8538cfdd"
         ),
         .binaryTarget(
             name: "TruliooCore",
-            url: "https://github.com/Trulioo/trulioo-ios/releases/download/4.1.0/TruliooCore.xcframework.zip",
-            checksum: "269af18363ed24b2d35cfe1572de50163e21876dd397f834dc9cd7aa117aafd6"
+            url: "https://github.com/Trulioo/trulioo-ios/releases/download/4.2.0-beta.0/TruliooCore.xcframework.zip",
+            checksum: "06ef15dba20f976ec935434e8e1822a907a184cfc5a3c2672ca21d9eae567082"
         ),
         .binaryTarget(
             name: "bureau_id_fraud_sdk",
-            url: "https://github.com/Trulioo/trulioo-ios/releases/download/4.1.0/bureau_id_fraud_sdk.xcframework.zip",
-            checksum: "7d18aeee65be3fc78d85864d4e68151218dc9e417b36167fcfa07fe9e626dd45"
+            url: "https://github.com/Trulioo/trulioo-ios/releases/download/4.2.0-beta.0/bureau_id_fraud_sdk.xcframework.zip",
+            checksum: "acdf11246190792ef57e5f32e9524fe1711e1845e4138c1cc104c03217aeff47"
         ),
     ]
 )

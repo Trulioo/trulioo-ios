@@ -14,8 +14,9 @@ A standard iOS integration looks like this:
 
 1. add the `Trulioo` Swift package
 2. initialize with a shortcode
-3. collect Device Intelligence when required by the journey
-4. use the result to continue, retry, or route the journey for review
+3. initialize the Device Intelligence runtime when required by the journey
+4. submit Device Intelligence
+5. use the result to continue, retry, or route the journey for review
 
 ## Package And Compatibility
 
@@ -104,34 +105,37 @@ Beta - changes are possible.
 
 ### Threading Requirement
 
-The following API is annotated `@MainActor` and must be called from the main thread (or with `await MainActor.run {}`):
+The following APIs are annotated `@MainActor`. Call them from a main-actor context, or use `await` to cross actor boundaries for async calls:
 
 - `Trulioo.reset()`
+- `Trulioo.submitDeviceIntelligence(...)`
 
-Calling it from a background task without `@MainActor` context will produce a compiler warning or runtime error.
+The examples that call `submitDeviceIntelligence(...)` from a task use `Task { @MainActor in ... }`.
 
 ### Device Intelligence
 
 Use Device Intelligence when your iOS flow needs device-risk telemetry from the current app session.
 
+#### Required Runtime Initialization
+
+After `Trulioo.initialize(...)` invokes `onComplete`, call and await `initializeDeviceIntelligence()` from a task before either submit API. It returns when the managed DI runtime is initialized and throws on failure.
+
+A submission consumes that initialization, so initialize again before every later, separate submission. You can initialize early, such as during an interstitial, to keep submit latency low.
+
 #### Choose An Integration Mode
 
-| Entry point | Use it when | Returns |
+| API | Use when | Returns |
 |---|---|---|
-| `collectDeviceIntelligence(...)` | The application needs to submit DI and wait for lifecycle processing. | A lifecycle-only `deviceEvent` and `debugTrace`. |
-| `sendDeviceInformation(...)` | DI should be submitted in the background without waiting for lifecycle processing. | An accepted or failed submission receipt. |
+| `submitDeviceIntelligence(...)` | The application needs to wait for the device-event lifecycle status. | A lifecycle-only `deviceEvent` and `debugTrace`. |
+| `submitDeviceIntelligenceEvent()` | DI should be submitted in the background without waiting for lifecycle processing. | An accepted or failed submission receipt. |
 
-#### Recommended: `collectDeviceIntelligence(...)`
+Neither DI integration mode returns the detailed device result. Use the returned transaction ID with [Retrieve the Detailed Result](#retrieve-the-detailed-result) after processing completes.
 
-The normal iOS sequence is:
+#### Recommended: `submitDeviceIntelligence(...)`
 
-1. initialize once
-2. call `collectDeviceIntelligence(...)` when the host needs an explicit device result
-3. inspect the lifecycle status and diagnostics
+For most integrations, use `submitDeviceIntelligence(...)`. It performs collection, submission, and polling in one async call. It returns a terminal event when processing completes or fails; if the configured polling limit is reached first, it returns the latest non-terminal lifecycle event and records the timeout in `debugTrace`.
 
-For most integrations, use `collectDeviceIntelligence(...)`. It performs collection, submission, and polling in one async call. It returns a terminal event when processing completes or fails; if the configured polling limit is reached first, it returns the latest non-terminal lifecycle event and records the timeout in `debugTrace`.
-
-If polling exhausts, the result contains the last non-terminal lifecycle state and `debugTrace` contains a `device_event_terminal` timeout entry. Wait and retrieve the detailed result only after the status is `.completed`. If the event fails, use `deviceEvent.failureReason` for the failure detail.
+If polling exhausts, `debugTrace` contains a `device_event_terminal` timeout entry. Wait and retrieve the detailed result only after the status is `.completed`. If the event fails, use `deviceEvent.failureReason` for the failure detail.
 
 Explicit collection example:
 
@@ -139,10 +143,9 @@ Explicit collection example:
 Trulioo.initialize(
     shortcode: shortcode,
     onComplete: { initialized in
-        Task {
-            let result = try await Trulioo.collectDeviceIntelligence(
-                polling: DeviceIntelligencePollingOptions()
-            )
+        Task { @MainActor in
+            try await Trulioo.initializeDeviceIntelligence()
+            let result = try await Trulioo.submitDeviceIntelligence()
 
             print("device event", result.deviceEvent)
 
@@ -158,7 +161,7 @@ Trulioo.initialize(
 )
 ```
 
-`collectDeviceIntelligence(...)` returns an enriched `Trulioo.InitializationResult` for the same session.
+`submitDeviceIntelligence(...)` returns an enriched `Trulioo.InitializationResult` for the same session.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -169,12 +172,28 @@ Trulioo.initialize(
 | `deviceEvent.failureReason` | `String?` | Failure explanation when the device event fails. |
 | `debugTrace` | `[DebugTraceEntry]` | SDK diagnostic entries for troubleshooting. |
 
-#### Background Submission: `sendDeviceInformation(...)`
+When `deviceEvent.status` is `.completed`, use `deviceEvent.transactionId` to [retrieve the detailed result](#retrieve-the-detailed-result).
 
-Use `sendDeviceInformation(...)` when the application should submit DI without waiting for server evaluation or a final risk result.
+#### Background Submission: `submitDeviceIntelligenceEvent()`
+
+Use `submitDeviceIntelligenceEvent()` when the application should submit DI without waiting for server evaluation or a final risk result. Call it from a task after `onComplete`:
 
 ```swift
-let submission = try await Trulioo.sendDeviceInformation()
+Task {
+    do {
+        try await Trulioo.initializeDeviceIntelligence()
+        let submission = try await Trulioo.submitDeviceIntelligenceEvent()
+
+        switch submission {
+        case let .accepted(receipt):
+            print(receipt.transactionId, receipt.eventId)
+        case let .failed(failure):
+            print(failure.code, failure.message)
+        }
+    } catch {
+        print(error)
+    }
+}
 ```
 
 It returns after Trulioo accepts the event, rather than waiting for a terminal DI outcome.
@@ -194,7 +213,7 @@ The submission result is one of two cases.
 
 | Field | Type | Meaning |
 |---|---|---|
-| case | `.failed` | The SDK could not initialize the runtime, collect the payload, or submit the device event. |
+| case | `.failed` | The SDK could not use an initialized runtime, collect the payload, or submit the device event. |
 | `code` | `SendDeviceInformationFailureCode` | Stable failure code. |
 | `stage` | `String` | SDK stage at which the failure occurred. |
 | `message` | `String` | Failure detail. |
@@ -206,32 +225,34 @@ The submission result is one of two cases.
 
 Both integration modes provide `transactionId` after submission. Call `GET /transactions/{transactionId}/devices` with that value after device processing is complete to retrieve the detailed device result.
 
-- `collectDeviceIntelligence(...)` normally returns after reaching `.completed` or `.failed`. If its configured polling limit is reached first, it returns the latest non-terminal lifecycle state and records the timeout in `debugTrace`.
-- `sendDeviceInformation(...)` returns after Trulioo accepts the event, before evaluation completes.
+- `submitDeviceIntelligence(...)` normally returns after reaching `.completed` or `.failed`. If its configured polling limit is reached first, it returns the latest non-terminal lifecycle state and records the timeout in `debugTrace`.
+- `submitDeviceIntelligenceEvent()` returns after Trulioo accepts the event, before evaluation completes.
 
-Retrieve details after the event is `.completed`. If `collectDeviceIntelligence(...)` returns a non-terminal status, wait and retry the endpoint until processing completes.
+Retrieve details after the event is `.completed`. If `submitDeviceIntelligence(...)` returns a non-terminal status, wait and retry the endpoint until processing completes.
 
 See [Get transaction devices](https://developer.trulioo.com/reference/gettransactiondevices) for authentication, request requirements, and the detailed result fields.
 
 #### Device Intelligence Options
 
-Device Intelligence options customize explicit DI collection. They are optional; the SDK manages the device runtime automatically.
+Device Intelligence options customize explicit DI collection. They are optional; initialize the device runtime separately before submitting.
 
-`collectDeviceIntelligence(...)` accepts optional polling controls:
+`submitDeviceIntelligence(...)` accepts optional polling controls:
 
 | Option | Type | Use |
 |---|---|---|
 | `polling` | `DeviceIntelligencePollingOptions` | Controls how long explicit collection waits for a terminal result. Defaults to 32 attempts, 1,250 ms apart. If the event remains non-terminal after the limit, the result contains the last lifecycle-only `deviceEvent` and records the timeout in `debugTrace`. |
 
-Provide options directly to explicit collection:
+Example of DI runtime initialization and submission with custom polling options, from a main-actor task after session initialization completes:
 
 ```swift
-let result = try await Trulioo.collectDeviceIntelligence(
-    polling: DeviceIntelligencePollingOptions(
-        maxAttempts: 10,
-        intervalMilliseconds: 1000
-    )
+try await Trulioo.initializeDeviceIntelligence()
+let polling = DeviceIntelligencePollingOptions(
+    maxAttempts: 10,
+    intervalMilliseconds: 1000
 )
+let result = try await Trulioo.submitDeviceIntelligence(polling: polling)
+
+print("device event", result.deviceEvent)
 ```
 
 ## Resetting State
@@ -243,21 +264,29 @@ Trulioo.reset()
 // Can now call Trulioo.initialize(...) again
 ```
 
+`reset()` clears the internally stored session. Reinitialize before starting another session, and do not reuse a previous initialization result after reset.
+
 ## Error Handling
 
 Not-initialized errors:
 
 - `NotInitializedError` is thrown when calling any method before `initialize()` completes or after `reset()`
-- Affected method: `collectDeviceIntelligence`
+- Affected methods: `initializeDeviceIntelligence`, `submitDeviceIntelligence`, and `submitDeviceIntelligenceEvent`
 
-Initialization errors are delivered through the `onError` callback.
+Session initialization errors are delivered through the `onError` callback.
+
+Runtime initialization errors:
+
+- `initializeDeviceIntelligence()` returns only after runtime initialization succeeds and throws on failure
+- await successful initialization before either submission and repeat it before every later submission
 
 Send errors:
 
 - return `SendDeviceInformationResult.failed`
 - include a stable failure code, failed stage, message, identifiers when known, and `debugTrace`
+- include `SendDeviceInformationFailureCode.deviceRuntimeNotInitialized` (`device_runtime_not_initialized`) when a fresh runtime initialization is missing
 
-Device collection throws on failure. When troubleshooting, inspect:
+`submitDeviceIntelligence(...)` throws on failure, including when the runtime has not been initialized for the next submission. When troubleshooting, inspect:
 
 - the thrown error
 - `deviceEvent?.failureReason`
@@ -269,7 +298,7 @@ If Device Intelligence does not appear:
 
 1. Confirm initialization completed successfully.
 2. Confirm Device Intelligence is enabled for the account and verification journey.
-3. Confirm you explicitly called `collectDeviceIntelligence(...)` or `sendDeviceInformation(...)`.
+3. Confirm you called and awaited `initializeDeviceIntelligence()` before `submitDeviceIntelligence(...)` or `submitDeviceIntelligenceEvent()`.
 4. Inspect `debugTrace`.
 
 If results are incomplete:
